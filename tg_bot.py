@@ -1,4 +1,5 @@
 import asyncio
+import os
 import html
 import logging
 import re
@@ -23,8 +24,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 import database as db
-
-TOKEN = "9239241820:AAF92uP3ZLgIkGNk7vRBND8swrbjzztUs_w"
+TOKEN = as.getenv("BOT_TOKEN", "")
 ADMIN_IDS = 8293060887
 
 TIME_SLOTS = ["12:00", "14:00", "16:00", "18:00", "20:00"]
