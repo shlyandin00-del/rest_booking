@@ -24,7 +24,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 import database as db
-TOKEN = as.getenv("BOT_TOKEN", "")
+TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = 8293060887
 
 TIME_SLOTS = ["12:00", "14:00", "16:00", "18:00", "20:00"]
