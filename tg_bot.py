@@ -621,7 +621,7 @@ async def main():
     if TOKEN == "ВСТАВЬ_ТОКЕН_СЮДА":
         raise SystemExit("❌ Укажите токен бота в переменной TOKEN в файле bot.py")
 
-    await db.init_db()
+    await db.init_db(os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_KEY", ""))
 
     bot = Bot(token=TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
