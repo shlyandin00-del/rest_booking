@@ -190,11 +190,11 @@ payload = {
     "guests": guests_count,
 }
 
-    insert_resp = await client.post(
-        "/bookings",
-        headers={"Prefer": "return=representation"},
-        json=payload,
-    )
+insert_resp = await client.post(
+    "/bookings",
+    headers={"Prefer": "return=representation"},
+    json=payload,
+)
 
     if insert_resp.status_code == 409 or "23505" in insert_resp.text:
         raise BookingError("К сожалению, этот столик только что забронировал другой гость.")
