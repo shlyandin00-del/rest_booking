@@ -211,10 +211,9 @@ async def get_user_bookings(user_id: int) -> list[dict]:
     resp = await client.get(
         "/bookings",
         params={
-            "telegram_user_id": f"eq.{user_id}",
-            "status": "neq.cancelled",
+            "user_id": f"eq.{user_id}",
             "booking_date": f"gte.{today_iso}",
-            "select": "id,table_id,booking_date,booking_time,guests",
+            "select": "id,booking_date,booking_time,guests",
             "order": "booking_date.asc,booking_time.asc",
         },
     )
