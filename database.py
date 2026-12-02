@@ -183,16 +183,14 @@ async def create_booking(
     if check_resp.json():
         raise BookingError("К сожалению, этот столик уже занят на выбранное время.")
 
-    payload = {
-        "table_id": table_id,
-        "booking_date": booking_date,
-        "booking_time": time_slot,
-        "guests": guests_count,
-        "customer_name": user["full_name"],
-        "customer_phone": user["phone"],
-        "telegram_user_id": user_id,
-        "status": "confirmed",
-    }
+payload = {
+    "user_id": user_id,
+    "guest_name": user["full_name"],
+    "guest_phone": user["phone"],
+    "booking_date": booking_date,
+    "booking_time": time_slot,
+    "guests": guests_count,
+}
 
     insert_resp = await client.post(
         "/bookings",
