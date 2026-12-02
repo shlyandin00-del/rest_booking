@@ -181,27 +181,27 @@ async def create_booking(
     if check_resp.json():
         raise BookingError("К сожалению, этот столик уже занят на выбранное время.")
 
-payload = {
-    "user_id": user_id,
-    "guest_name": user["full_name"],
-    "guest_phone": user["phone"],
-    "booking_date": booking_date,
-    "booking_time": time_slot,
-    "guests": guests_count,
-}
+    payload = {
+        "user_id": user_id,
+        "guest_name": user["full_name"],
+        "guest_phone": user["phone"],
+        "booking_date": booking_date,
+        "booking_time": time_slot,
+        "guests": guests_count,
+    }
 
-insert_resp = await client.post(
-    "/bookings",
-    headers={"Prefer": "return=representation"},
-    json=payload,
-)
+    insert_resp = await client.post(
+        "/bookings",
+        headers={"Prefer": "return=representation"},
+        json=payload,
+    )
 
-if insert_resp.status_code == 409 or "23505" in insert_resp.text:
-    raise BookingError("К сожалению, этот столик только что забронировал другой гость.")
-
-insert_resp.raise_for_status()
-created = insert_resp.json()
-return int(created[0]["id"])
+    if insert_resp.status_code == 409 or "23505" in insert_resp.text:
+        raise BookingError("К сожалению, этот столик только что забронировал другой гость.")
+    
+    insert_resp.raise_for_status()
+    created = insert_resp.json()
+    return int(created[0]["id"])
 
 
 async def get_user_bookings(user_id: int) -> list[dict]:
