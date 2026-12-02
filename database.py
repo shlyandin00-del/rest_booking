@@ -168,17 +168,15 @@ async def create_booking(
         raise BookingError("Этот столик недоступен или не вмещает столько гостей.")
 
     # Проверка перед созданием: не заняли ли стол на сайте или другой пользователь бота
-    check_resp = await client.get(
-        "/bookings",
-        params={
-            "table_id": f"eq.{table_id}",
-            "booking_date": f"eq.{booking_date}",
-            "booking_time": f"eq.{time_slot}",
-            "status": "neq.cancelled",
-            "select": "id",
-            "limit": "1",
-        },
-    )
+   check_resp = await client.get(
+            "/bookings",
+            params={
+                "booking_date": f"eq.{booking_date}",
+                "booking_time": f"eq.{time_slot}",
+                "select": "id",
+                "limit": "1",
+            },
+        )
     check_resp.raise_for_status()
     if check_resp.json():
         raise BookingError("К сожалению, этот столик уже занят на выбранное время.")
