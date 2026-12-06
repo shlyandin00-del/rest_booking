@@ -34,6 +34,7 @@ WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 BTN_BOOK = "📅 Забронировать столик"
 BTN_MY = "📋 Мои брони"
 BTN_CANCEL = "❌ Отменить бронь"
+BTN_MENU = "🍽️ Меню"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -101,9 +102,10 @@ async def safe_edit(cb: CallbackQuery, text: str, kb: InlineKeyboardMarkup | Non
 def main_menu_kb() -> ReplyKeyboardMarkup:
     kb = ReplyKeyboardBuilder()
     kb.button(text=BTN_BOOK)
+    kb.button(text=BTN_MENU)
     kb.button(text=BTN_MY)
     kb.button(text=BTN_CANCEL)
-    kb.adjust(1, 2)
+    kb.adjust(2, 2)
     return kb.as_markup(resize_keyboard=True)
 
 
@@ -627,6 +629,73 @@ async def cmd_admin(message: Message, state: FSMContext):
     if chunk:
         await message.answer(chunk)
 
+def menu_categories_kb(categories: list[str]) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for cat in categories:
+        kb.button(text=cat, callback_data=f"menu_cat:{cat}")
+    kb.adjust(2)
+    return kb.as_markup()
+
+
+@router.message(F.text == BTN_MENU)
+async def menu_show_categories(message: Message, state: FSMContext):
+    await state.clear()
+    try:
+        categories = await db.get_menu_categories()
+    except Exception:
+        logger.exception("Ошибка загрузки категорий меню")
+        await message.answer("⚠️ Не удалось загрузить меню. Попробуйте позже.")
+        return
+
+    if not categories:
+        await message.answer("Меню пока не заполнено.", reply_markup=main_menu_kb())
+        return
+
+    await message.answer(
+        "🍽️ <b>Меню ресторана</b>\nВыберите раздел:",
+        reply_markup=menu_categories_kb(categories),
+    )
+
+
+@router.callback_query(F.data == "menu_cats")
+async def cb_menu_categories(cb: CallbackQuery):
+    try:
+        categories = await db.get_menu_categories()
+    except Exception:
+        logger.exception("Ошибка загрузки категорий меню")
+        await cb.answer("⚠️ Не удалось загрузить меню.", show_alert=True)
+        return
+
+    await safe_edit(cb, "🍽️ <b>Меню ресторана</b>\nВыберите раздел:", menu_categories_kb(categories))
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("menu_cat:"))
+async def cb_menu_category_items(cb: CallbackQuery):
+    category = cb.data.split(":", 1)[1]
+    try:
+        items = await db.get_menu_items(category)
+    except Exception:
+        logger.exception("Ошибка загрузки блюд меню")
+        await cb.answer("⚠️ Не удалось загрузить блюда.", show_alert=True)
+        return
+
+    if not items:
+        await cb.answer("В этом разделе пока нет блюд.", show_alert=True)
+        return
+
+    lines = [f"🍽️ <b>Меню — {html.escape(category)}</b>\n"]
+    for item in items:
+        name = html.escape(item["name"])
+        price = html.escape(str(item["price"]))
+        desc = f"\n    <i>{html.escape(item['description'])}</i>" if item.get("description") else ""
+        lines.append(f"• <b>{name}</b> — {price} ₽{desc}")
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⬅️ К категориям", callback_data="menu_cats")
+
+    await safe_edit(cb, "\n\n".join(lines), kb.as_markup())
+    await cb.answer()
 
 @router.callback_query()
 async def cb_fallback(cb: CallbackQuery):
