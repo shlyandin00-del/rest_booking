@@ -24,8 +24,11 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 import database as db
+
 TOKEN = os.getenv("BOT_TOKEN", "")
-ADMIN_IDS = 8293060887
+SUPABASE_URL = os.getenv("SUPABASE_URL", "https://fdjpdjwtazwofddusxrx.supabase.co")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "sb_publishable_Xh-gBxwR5Xo6aYWioox_6A_4A-vCpCH")
+ADMIN_IDS = {8293060887}
 
 TIME_SLOTS = ["12:00", "14:00", "16:00", "18:00", "20:00"]
 DAYS_AHEAD = 7
@@ -55,6 +58,7 @@ class Booking(StatesGroup):
     time = State()
     guests = State()
     table = State()
+    preorder = State()
     confirm = State()
 
 
@@ -165,13 +169,46 @@ def tables_kb(tables: list[dict]) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def confirm_kb() -> InlineKeyboardMarkup:
+def format_preorder_cart(cart: dict) -> str | None:
+    if not cart:
+        return None
+    parts = []
+    total = 0
+    for item in cart.values():
+        qty = int(item["qty"])
+        line_sum = int(item["price"]) * qty
+        total += line_sum
+        parts.append(f"{item['name']} × {qty} ({line_sum} ₽)")
+    return f"{', '.join(parts)}. Итого: {total} ₽"
+
+
+def confirm_kb(has_preorder: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="✅ Подтвердить", callback_data="confirm")
+    kb.button(
+        text="🍽️ Изменить предзаказ" if has_preorder else "🍽️ Добавить предзаказ",
+        callback_data="preorder_cats",
+    )
     kb.button(text="⬅️ Назад", callback_data="back_tables")
     kb.button(text="🚫 Отмена", callback_data="booking_cancel")
-    kb.adjust(1, 2)
+    kb.adjust(1, 1, 2)
     return kb.as_markup()
+
+
+def confirm_text(data: dict, table: dict) -> str:
+    preorder_text = format_preorder_cart(data.get("preorder_cart") or {})
+    preorder_block = (
+        f"🍽️ Предзаказ: <i>{html.escape(preorder_text)}</i>\n" if preorder_text else ""
+    )
+    return (
+        "📝 <b>Проверьте данные брони:</b>\n\n"
+        f"📅 Дата: <b>{fmt_date(data['date'])}</b>\n"
+        f"🕒 Время: <b>{data['time']}</b>\n"
+        f"👥 Гостей: <b>{data['guests']}</b>\n"
+        f"🪑 Стол №{table['table_number']} ({table['zone']}, до {table['capacity']} мест)\n"
+        f"{preorder_block}\n"
+        "Подтверждаете бронь?"
+    )
 
 
 def _extract_booking_id(text: str | None) -> int | None:
@@ -207,13 +244,19 @@ async def cmd_start(message: Message, state: FSMContext):
         guest_name = html.escape(str(booking.get("guest_name") or (user or {}).get("full_name") or "Гость"))
         b_id = html.escape(str(booking["id"]))
         b_date = html.escape(str(booking.get("booking_date") or ""))
-        b_time = html.escape(str(booking.get("booking_time") or ""))
+        b_time = html.escape(str(booking.get("booking_time") or "")[:5])
         b_guests = html.escape(str(booking.get("guests") or ""))
+        preorder_line = (
+            f"🍽️ Предзаказ: <i>{html.escape(str(booking['preorder']))}</i>\n"
+            if booking.get("preorder")
+            else ""
+        )
 
         await message.answer(
             f"✅ <b>У вас уже есть активная бронь #{b_id}</b>, {guest_name}!\n"
             f"📅 Дата и время: <b>{b_date}</b> в <b>{b_time}</b>\n"
-            f"👥 Гостей: <b>{b_guests}</b>\n\n"
+            f"👥 Гостей: <b>{b_guests}</b>\n"
+            f"{preorder_line}\n"
             "Вы можете посмотреть детали в «Моих бронях» или оформить ещё одну бронь через меню ниже.",
             reply_markup=main_menu_kb(),
         )
@@ -332,9 +375,15 @@ async def menu_my_bookings(message: Message, state: FSMContext):
         return
     lines = ["📋 <b>Ваши активные брони:</b>\n"]
     for b in bookings:
+        preorder_line = (
+            f"\n    🍽️ Предзаказ: <i>{html.escape(str(b['preorder']))}</i>"
+            if b.get("preorder")
+            else ""
+        )
         lines.append(
             f"🔹 <b>№{b['booking_id']}</b> — {fmt_date(b['booking_date'])} в {b['time_slot']}\n"
-            f"    Стол №{b['table_number']} ({b['zone']}), гостей: {b['guests_count']}"
+            f"    Стол: {b['table_number']} ({b['zone']}), гостей: {b['guests_count']}"
+            f"{preorder_line}"
         )
     await message.answer("\n".join(lines), reply_markup=main_menu_kb())
 
@@ -356,7 +405,7 @@ async def menu_cancel_booking(message: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     for b in bookings:
         kb.button(
-            text=f"{fmt_date(b['booking_date'])} {b['time_slot']} • Стол №{b['table_number']}",
+            text=f"{fmt_date(b['booking_date'])} {b['time_slot']} • {b['guests_count']} гост.",
             callback_data=f"cancel:{b['booking_id']}",
         )
     kb.adjust(1)
@@ -511,16 +560,9 @@ async def cb_choose_table(cb: CallbackQuery, state: FSMContext):
 
     await state.update_data(table_id=table_id)
     await state.set_state(Booking.confirm)
-    await safe_edit(
-        cb,
-        "📝 <b>Проверьте данные брони:</b>\n\n"
-        f"📅 Дата: <b>{fmt_date(data['date'])}</b>\n"
-        f"🕒 Время: <b>{data['time']}</b>\n"
-        f"👥 Гостей: <b>{data['guests']}</b>\n"
-        f"🪑 Стол №{table['table_number']} ({table['zone']}, до {table['capacity']} мест)\n\n"
-        "Подтверждаете бронь?",
-        confirm_kb(),
-    )
+    updated = await state.get_data()
+    has_preorder = bool(updated.get("preorder_cart"))
+    await safe_edit(cb, confirm_text(updated, table), confirm_kb(has_preorder))
     await cb.answer()
 
 
@@ -547,6 +589,122 @@ async def cb_back_tables(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
 
 
+@router.callback_query(Booking.confirm, F.data == "preorder_cats")
+@router.callback_query(Booking.preorder, F.data == "preorder_cats")
+async def cb_preorder_cats(cb: CallbackQuery, state: FSMContext):
+    try:
+        categories = await db.get_menu_categories()
+    except Exception:
+        logger.exception("Ошибка загрузки категорий меню")
+        await cb.answer("⚠️ Не удалось загрузить меню.", show_alert=True)
+        return
+
+    if not categories:
+        await cb.answer("Меню пока пустое.", show_alert=True)
+        return
+
+    await state.set_state(Booking.preorder)
+    data = await state.get_data()
+    cart_text = format_preorder_cart(data.get("preorder_cart") or {})
+
+    kb = InlineKeyboardBuilder()
+    for cat in categories:
+        kb.button(text=cat, callback_data=f"po_cat:{cat}")
+    kb.adjust(2)
+    if cart_text:
+        kb.row(*InlineKeyboardBuilder().button(text="🗑 Очистить предзаказ", callback_data="po_clear").buttons)
+    kb.row(*InlineKeyboardBuilder().button(text="✅ Готово к подтверждению", callback_data="po_done").buttons)
+
+    header = "🍽️ <b>Предзаказ блюд</b>\n"
+    if cart_text:
+        header += f"\nСейчас в заказе:\n<i>{html.escape(cart_text)}</i>\n"
+    header += "\nВыберите раздел меню:"
+
+    await safe_edit(cb, header, kb.as_markup())
+    await cb.answer()
+
+
+async def _render_preorder_items(cb: CallbackQuery, state: FSMContext, category: str):
+    items = await db.get_menu_items(category)
+    data = await state.get_data()
+    cart = data.get("preorder_cart") or {}
+    cart_text = format_preorder_cart(cart)
+
+    kb = InlineKeyboardBuilder()
+    for item in items:
+        qty = (cart.get(str(item["id"])) or {}).get("qty", 0)
+        prefix = f"[{qty}] " if qty > 0 else "➕ "
+        kb.button(text=f"{prefix}{item['name']} — {item['price']} ₽", callback_data=f"po_add:{item['id']}")
+    kb.adjust(1)
+    kb.row(*InlineKeyboardBuilder().button(text="⬅️ К разделам", callback_data="preorder_cats").buttons)
+    kb.row(*InlineKeyboardBuilder().button(text="✅ Готово", callback_data="po_done").buttons)
+
+    text = f"🍽️ <b>{html.escape(category)}</b> (нажмите на блюдо, чтобы добавить +1)\n"
+    if cart_text:
+        text += f"\nВ заказе: <i>{html.escape(cart_text)}</i>"
+
+    await safe_edit(cb, text, kb.as_markup())
+
+
+@router.callback_query(Booking.preorder, F.data.startswith("po_cat:"))
+async def cb_preorder_cat(cb: CallbackQuery, state: FSMContext):
+    category = cb.data.split(":", 1)[1]
+    await state.update_data(preorder_cat=category)
+    try:
+        await _render_preorder_items(cb, state, category)
+    except Exception:
+        logger.exception("Ошибка загрузки блюд")
+        await cb.answer("⚠️ Ошибка загрузки блюд.", show_alert=True)
+        return
+    await cb.answer()
+
+
+@router.callback_query(Booking.preorder, F.data.startswith("po_add:"))
+async def cb_preorder_add(cb: CallbackQuery, state: FSMContext):
+    item_id = cb.data.split(":", 1)[1]
+    data = await state.get_data()
+    category = data.get("preorder_cat")
+    if not category:
+        await cb.answer("Выберите категорию заново.", show_alert=True)
+        return
+
+    try:
+        items = await db.get_menu_items(category)
+    except Exception:
+        logger.exception("Ошибка добавления блюда")
+        await cb.answer("⚠️ Ошибка базы данных.", show_alert=True)
+        return
+
+    target = next((i for i in items if str(i["id"]) == item_id), None)
+    if not target:
+        await cb.answer("Блюдо не найдено.", show_alert=True)
+        return
+
+    cart = dict(data.get("preorder_cart") or {})
+    prev_qty = (cart.get(item_id) or {}).get("qty", 0)
+    cart[item_id] = {"name": target["name"], "price": int(target["price"]), "qty": prev_qty + 1}
+    await state.update_data(preorder_cart=cart)
+
+    await _render_preorder_items(cb, state, category)
+    await cb.answer(f"Добавлено: {target['name']}")
+
+
+@router.callback_query(Booking.preorder, F.data == "po_clear")
+async def cb_preorder_clear(cb: CallbackQuery, state: FSMContext):
+    await state.update_data(preorder_cart={})
+    await cb_preorder_cats(cb, state)
+
+
+@router.callback_query(Booking.preorder, F.data == "po_done")
+async def cb_preorder_done(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    table = await db.get_table(data["table_id"])
+    await state.set_state(Booking.confirm)
+    has_preorder = bool(data.get("preorder_cart"))
+    await safe_edit(cb, confirm_text(data, table), confirm_kb(has_preorder))
+    await cb.answer()
+
+
 @router.callback_query(Booking.confirm, F.data == "confirm")
 async def cb_confirm(cb: CallbackQuery, state: FSMContext):
     data = await state.get_data()
@@ -563,6 +721,7 @@ async def cb_confirm(cb: CallbackQuery, state: FSMContext):
         await cb.answer()
         return
 
+    preorder_text = format_preorder_cart(data.get("preorder_cart") or {})
     try:
         booking_id = await db.create_booking(
             user_id=cb.from_user.id,
@@ -570,6 +729,7 @@ async def cb_confirm(cb: CallbackQuery, state: FSMContext):
             booking_date=data["date"],
             time_slot=data["time"],
             guests_count=data["guests"],
+            preorder=preorder_text,
         )
         table = await db.get_table(data["table_id"])
     except db.BookingError as e:
@@ -583,12 +743,16 @@ async def cb_confirm(cb: CallbackQuery, state: FSMContext):
         return
 
     await state.clear()
+    preorder_line = (
+        f"🍽️ Предзаказ: <i>{html.escape(preorder_text)}</i>\n" if preorder_text else ""
+    )
     await safe_edit(
         cb,
         f"🎉 <b>Бронь №{booking_id} подтверждена!</b>\n\n"
         f"📅 {fmt_date(data['date'])} в {data['time']}\n"
         f"🪑 Стол №{table['table_number']} ({table['zone']})\n"
-        f"👥 Гостей: {data['guests']}\n\n"
+        f"👥 Гостей: {data['guests']}\n"
+        f"{preorder_line}\n"
         "Ждём вас! Посмотреть или отменить бронь можно в меню.",
     )
     await cb.answer("Бронь создана!")
@@ -613,12 +777,17 @@ async def cmd_admin(message: Message, state: FSMContext):
         return
 
     header = f"📋 <b>Активные брони на сегодня ({fmt_date(today)}):</b> {len(bookings)}\n"
-    blocks = [
-        f"\n🕒 <b>{b['time_slot']}</b> • Стол №{b['table_number']} ({html.escape(b['zone'])})\n"
-        f"👤 {html.escape(b['full_name'])} • 📞 {html.escape(b['phone'])}\n"
-        f"👥 Гостей: {b['guests_count']} • бронь №{b['booking_id']}"
-        for b in bookings
-    ]
+    blocks = []
+    for b in bookings:
+        preorder_line = (
+            f"\n🍽️ <i>{html.escape(str(b['preorder']))}</i>" if b.get("preorder") else ""
+        )
+        blocks.append(
+            f"\n🕒 <b>{b['time_slot']}</b> • Стол: {b['table_number']} ({html.escape(b['zone'])})\n"
+            f"👤 {html.escape(b['full_name'])} • 📞 {html.escape(b['phone'])}\n"
+            f"👥 Гостей: {b['guests_count']} • бронь №{b['booking_id']}"
+            f"{preorder_line}"
+        )
 
     chunk = header
     for block in blocks:
@@ -628,6 +797,7 @@ async def cmd_admin(message: Message, state: FSMContext):
         chunk += block
     if chunk:
         await message.answer(chunk)
+
 
 def menu_categories_kb(categories: list[str]) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
@@ -697,6 +867,7 @@ async def cb_menu_category_items(cb: CallbackQuery):
     await safe_edit(cb, "\n\n".join(lines), kb.as_markup())
     await cb.answer()
 
+
 @router.callback_query()
 async def cb_fallback(cb: CallbackQuery):
     await cb.answer("Эта кнопка устарела. Откройте меню и начните заново.", show_alert=True)
@@ -722,10 +893,10 @@ async def on_error(event: ErrorEvent):
 
 
 async def main():
-    if TOKEN == "ВСТАВЬ_ТОКЕН_СЮДА":
-        raise SystemExit("❌ Укажите токен бота в переменной TOKEN в файле bot.py")
+    if not TOKEN or TOKEN == "ВСТАВЬ_ТОКЕН_СЮДА":
+        raise SystemExit("❌ Укажите токен бота в переменной окружения BOT_TOKEN")
 
-    await db.init_db(os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_KEY", ""))
+    await db.init_db(SUPABASE_URL, SUPABASE_KEY)
 
     bot = Bot(token=TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
@@ -736,6 +907,7 @@ async def main():
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
+        await db.close_db()
         await bot.session.close()
 
 
