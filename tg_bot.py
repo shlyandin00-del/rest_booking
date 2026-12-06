@@ -172,14 +172,49 @@ def confirm_kb() -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+def _extract_booking_id(text: str | None) -> int | None:
+    if not text:
+        return None
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2:
+        return None
+    payload = parts[1].strip()
+    if payload.startswith("booking_"):
+        raw_id = payload.removeprefix("booking_").strip()
+        if raw_id.isdigit():
+            return int(raw_id)
+    return None
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
+    booking_id = _extract_booking_id(message.text)
+
     try:
         user = await db.get_user(message.from_user.id)
+        booking = None
+        if booking_id is not None:
+            booking = await db.attach_user_to_booking(booking_id, message.from_user.id)
     except Exception:
         logger.exception("Ошибка БД при /start")
         await message.answer("⚠️ Ошибка базы данных. Попробуйте позже.")
+        return
+
+    if booking:
+        guest_name = html.escape(str(booking.get("guest_name") or (user or {}).get("full_name") or "Гость"))
+        b_id = html.escape(str(booking["id"]))
+        b_date = html.escape(str(booking.get("booking_date") or ""))
+        b_time = html.escape(str(booking.get("booking_time") or ""))
+        b_guests = html.escape(str(booking.get("guests") or ""))
+
+        await message.answer(
+            f"✅ <b>У вас уже есть активная бронь #{b_id}</b>, {guest_name}!\n"
+            f"📅 Дата и время: <b>{b_date}</b> в <b>{b_time}</b>\n"
+            f"👥 Гостей: <b>{b_guests}</b>\n\n"
+            "Вы можете посмотреть детали в «Моих бронях» или оформить ещё одну бронь через меню ниже.",
+            reply_markup=main_menu_kb(),
+        )
         return
 
     if user:
@@ -191,7 +226,7 @@ async def cmd_start(message: Message, state: FSMContext):
     else:
         await state.set_state(Registration.name)
         await message.answer(
-            "👋 Добро пожаловать в бот бронирования столиков!\n\n"
+            "🍽️ Добро пожаловать в бот бронирования столиков!\n\n"
             "Давайте познакомимся. Как вас зовут? (введите имя)",
             reply_markup=ReplyKeyboardBuilder().as_markup(remove_keyboard=True),
         )
