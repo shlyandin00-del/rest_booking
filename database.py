@@ -328,3 +328,31 @@ async def get_active_bookings_by_date(booking_date: str) -> list[dict]:
             }
         )
     return result
+
+async def get_menu_categories() -> list[str]:
+    client = _get_client()
+    resp = await client.get(
+        "/menu_items",
+        params={
+            "is_available": "eq.true",
+            "select": "category",
+            "order": "id.asc",
+        },
+    )
+    resp.raise_for_status()
+    return list(dict.fromkeys(row["category"] for row in resp.json()))
+
+
+async def get_menu_items(category: str) -> list[dict]:
+    client = _get_client()
+    resp = await client.get(
+        "/menu_items",
+        params={
+            "is_available": "eq.true",
+            "category": f"eq.{category}",
+            "select": "id,name,description,price",
+            "order": "id.asc",
+        },
+    )
+    resp.raise_for_status()
+    return resp.json()
