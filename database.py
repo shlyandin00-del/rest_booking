@@ -204,37 +204,76 @@ async def create_booking(
     return int(created[0]["id"])
 
 
-async def get_user_bookings(user_id: int) -> list[dict]:
+async def get_booking_by_id(booking_id: int) -> dict | None:
     client = _get_client()
-    today_iso = date.today().isoformat()
-
     resp = await client.get(
         "/bookings",
         params={
-            "user_id": f"eq.{user_id}",
-            "booking_date": f"gte.{today_iso}",
-            "select": "id,booking_date,booking_time,guests",
-            "order": "booking_date.asc,booking_time.asc",
+            "id": f"eq.{booking_id}",
+            "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests",
+            "limit": "1",
         },
     )
+    resp.raise_for_status()
+    rows = resp.json()
+    return rows[0] if rows else None
+
+
+async def attach_user_to_booking(booking_id: int, user_id: int) -> dict | None:
+    client = _get_client()
+    booking = await get_booking_by_id(booking_id)
+    if not booking:
+        return None
+
+    if booking.get("user_id") is None:
+        resp = await client.patch(
+            "/bookings",
+            params={"id": f"eq.{booking_id}"},
+            json={"user_id": user_id},
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if rows:
+            booking = rows[0]
+
+    return booking
+
+
+async def get_user_bookings(user_id: int, phone: str | None = None) -> list[dict]:
+    client = _get_client()
+    today_iso = date.today().isoformat()
+
+    params = {
+        "booking_date": f"gte.{today_iso}",
+        "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests",
+        "order": "booking_date.asc,booking_time.asc",
+    }
+
+    if phone:
+        params["or"] = f"(user_id.eq.{user_id},guest_phone.eq.{phone})"
+    else:
+        params["user_id"] = f"eq.{user_id}"
+
+    resp = await client.get("/bookings", params=params)
     resp.raise_for_status()
     rows = resp.json()
 
     if not rows:
         return []
 
-    tables_map = await _get_tables_map()
     result = []
     for b in rows:
-        t = tables_map.get(int(b["table_id"]), {})
         result.append(
             {
                 "booking_id": b["id"],
                 "booking_date": b["booking_date"],
                 "time_slot": b["booking_time"],
-                "table_number": t.get("table_number", b["table_id"]),
-                "zone": t.get("zone", "Зал"),
+                "table_number": "Не указан",
+                "zone": "Зал",
                 "guests_count": b["guests"],
+                "guest_name": b.get("guest_name"),
+                "guest_phone": b.get("guest_phone"),
             }
         )
     return result
