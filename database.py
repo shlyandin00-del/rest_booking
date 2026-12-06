@@ -32,13 +32,11 @@ async def init_db(supabase_url: str, supabase_key: str) -> None:
         "apikey": supabase_key,
         "Content-Type": "application/json",
     }
-    # Новые ключи sb_publishable_ / sb_secret_ не являются JWT и передаются только в apikey
     if not supabase_key.startswith("sb_"):
         headers["Authorization"] = f"Bearer {supabase_key}"
 
     _client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=15.0)
 
-    # Проверка соединения при старте бота
     resp = await _client.get("/tables", params={"select": "id", "limit": "1"})
     resp.raise_for_status()
     logger.info("Подключение к Supabase успешно установлено")
@@ -62,11 +60,43 @@ def _map_table(row: dict) -> dict:
     }
 
 
-async def _get_tables_map() -> dict[int, dict]:
+def _allocate_occupied_ids(bookings: list[dict], tables: list[dict]) -> set[int]:
+    """Распределяет существующие брони по самым маленьким подходящим столам (как на сайте)."""
+    sorted_tables = sorted(tables, key=lambda t: int(t["capacity"]))
+    sorted_bookings = sorted(bookings, key=lambda b: int(b.get("guests") or 1), reverse=True)
+    occupied: set[int] = set()
+
+    for b in sorted_bookings:
+        guests = int(b.get("guests") or 1)
+        match = next(
+            (t for t in sorted_tables if int(t["id"]) not in occupied and int(t["capacity"]) >= guests),
+            None,
+        ) or next((t for t in sorted_tables if int(t["id"]) not in occupied), None)
+        if match:
+            occupied.add(int(match["id"]))
+
+    return occupied
+
+
+async def _fetch_all_tables() -> list[dict]:
     client = _get_client()
-    resp = await client.get("/tables", params={"select": "*"})
+    resp = await client.get("/tables", params={"select": "*", "order": "capacity.asc,id.asc"})
     resp.raise_for_status()
-    return {int(row["id"]): _map_table(row) for row in resp.json()}
+    return resp.json()
+
+
+async def _fetch_slot_bookings(booking_date: str, time_slot: str) -> list[dict]:
+    client = _get_client()
+    resp = await client.get(
+        "/bookings",
+        params={
+            "booking_date": f"eq.{booking_date}",
+            "booking_time": f"eq.{time_slot}",
+            "select": "id,guests",
+        },
+    )
+    resp.raise_for_status()
+    return resp.json()
 
 
 async def get_user(user_id: int) -> dict | None:
@@ -122,32 +152,15 @@ async def get_table(table_id: int) -> dict | None:
 
 
 async def get_available_tables(booking_date: str, time_slot: str, guests_count: int) -> list[dict]:
-    client = _get_client()
+    all_tables = await _fetch_all_tables()
+    slot_bookings = await _fetch_slot_bookings(booking_date, time_slot)
+    occupied_ids = _allocate_occupied_ids(slot_bookings, all_tables)
 
-    tables_resp = await client.get(
-        "/tables",
-        params={
-            "capacity": f"gte.{guests_count}",
-            "select": "*",
-            "order": "capacity.asc,id.asc",
-        },
-    )
-    tables_resp.raise_for_status()
-    suitable_tables = tables_resp.json()
-
-    bookings_resp = await client.get(
-        "/bookings",
-        params={
-            "booking_date": f"eq.{booking_date}",
-            "booking_time": f"eq.{time_slot}",
-            "status": "neq.cancelled",
-            "select": "table_id",
-        },
-    )
-    bookings_resp.raise_for_status()
-    occupied_ids = {int(b["table_id"]) for b in bookings_resp.json()}
-
-    return [_map_table(t) for t in suitable_tables if int(t["id"]) not in occupied_ids]
+    return [
+        _map_table(t)
+        for t in all_tables
+        if int(t["id"]) not in occupied_ids and int(t["capacity"]) >= guests_count
+    ]
 
 
 async def create_booking(
@@ -156,6 +169,7 @@ async def create_booking(
     booking_date: str,
     time_slot: str,
     guests_count: int,
+    preorder: str | None = None,
 ) -> int:
     client = _get_client()
 
@@ -167,19 +181,10 @@ async def create_booking(
     if not table or table["capacity"] < guests_count:
         raise BookingError("Этот столик недоступен или не вмещает столько гостей.")
 
-    # Проверка перед созданием: не заняли ли стол на сайте или другой пользователь бота
-    check_resp = await client.get(
-        "/bookings",
-        params={
-            "booking_date": f"eq.{booking_date}",
-            "booking_time": f"eq.{time_slot}",
-            "select": "id",
-            "limit": "1",
-        },
-    )
-    check_resp.raise_for_status()
-    if check_resp.json():
-        raise BookingError("К сожалению, этот столик уже занят на выбранное время.")
+    # Контрольная проверка свободных мест на этот слот
+    available = await get_available_tables(booking_date, time_slot, guests_count)
+    if not available:
+        raise BookingError("К сожалению, свободных столиков на это время уже не осталось.")
 
     payload = {
         "user_id": user_id,
@@ -188,6 +193,7 @@ async def create_booking(
         "booking_date": booking_date,
         "booking_time": time_slot,
         "guests": guests_count,
+        "preorder": preorder,
     }
 
     insert_resp = await client.post(
@@ -198,7 +204,7 @@ async def create_booking(
 
     if insert_resp.status_code == 409 or "23505" in insert_resp.text:
         raise BookingError("К сожалению, этот столик только что забронировал другой гость.")
-    
+
     insert_resp.raise_for_status()
     created = insert_resp.json()
     return int(created[0]["id"])
@@ -210,7 +216,7 @@ async def get_booking_by_id(booking_id: int) -> dict | None:
         "/bookings",
         params={
             "id": f"eq.{booking_id}",
-            "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests",
+            "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests,preorder",
             "limit": "1",
         },
     )
@@ -246,7 +252,7 @@ async def get_user_bookings(user_id: int, phone: str | None = None) -> list[dict
 
     params = {
         "booking_date": f"gte.{today_iso}",
-        "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests",
+        "select": "id,user_id,guest_name,guest_phone,booking_date,booking_time,guests,preorder",
         "order": "booking_date.asc,booking_time.asc",
     }
 
@@ -268,12 +274,13 @@ async def get_user_bookings(user_id: int, phone: str | None = None) -> list[dict
             {
                 "booking_id": b["id"],
                 "booking_date": b["booking_date"],
-                "time_slot": b["booking_time"],
-                "table_number": "Не указан",
+                "time_slot": str(b["booking_time"])[:5],
+                "table_number": "по факту",
                 "zone": "Зал",
                 "guests_count": b["guests"],
                 "guest_name": b.get("guest_name"),
                 "guest_phone": b.get("guest_phone"),
+                "preorder": b.get("preorder"),
             }
         )
     return result
@@ -281,15 +288,13 @@ async def get_user_bookings(user_id: int, phone: str | None = None) -> list[dict
 
 async def cancel_booking(booking_id: int, user_id: int) -> bool:
     client = _get_client()
-    resp = await client.patch(
+    resp = await client.delete(
         "/bookings",
         params={
             "id": f"eq.{booking_id}",
-            "telegram_user_id": f"eq.{user_id}",
-            "status": "neq.cancelled",
+            "user_id": f"eq.{user_id}",
         },
         headers={"Prefer": "return=representation"},
-        json={"status": "cancelled"},
     )
     resp.raise_for_status()
     return len(resp.json()) > 0
@@ -301,33 +306,29 @@ async def get_active_bookings_by_date(booking_date: str) -> list[dict]:
         "/bookings",
         params={
             "booking_date": f"eq.{booking_date}",
-            "status": "neq.cancelled",
-            "select": "id,table_id,booking_time,guests,customer_name,customer_phone",
+            "select": "id,booking_time,guests,guest_name,guest_phone,preorder",
             "order": "booking_time.asc,id.asc",
         },
     )
     resp.raise_for_status()
     rows = resp.json()
 
-    if not rows:
-        return []
-
-    tables_map = await _get_tables_map()
     result = []
     for b in rows:
-        t = tables_map.get(int(b["table_id"]), {})
         result.append(
             {
                 "booking_id": b["id"],
-                "time_slot": b["booking_time"],
-                "table_number": t.get("table_number", b["table_id"]),
-                "zone": t.get("zone", "Зал"),
-                "full_name": b["customer_name"],
-                "phone": b["customer_phone"],
+                "time_slot": str(b["booking_time"])[:5],
+                "table_number": "по факту",
+                "zone": "Зал",
+                "full_name": b.get("guest_name") or "Гость",
+                "phone": b.get("guest_phone") or "—",
                 "guests_count": b["guests"],
+                "preorder": b.get("preorder"),
             }
         )
     return result
+
 
 async def get_menu_categories() -> list[str]:
     client = _get_client()
